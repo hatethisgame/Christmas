@@ -573,9 +573,15 @@ local function getHum()
 	return c and c:FindFirstChildOfClass("Humanoid")
 end
 
+local function isGameOverNow()
+	return workspace:GetAttribute("GameOver") == true
+end
+
 local function isPlayerDead(char)
+	if isGameOverNow() then return true end
 	char = char or getChar()
 	if not char then return true end
+	if char:GetAttribute("Dead") == true then return true end
 	local hum = char:FindFirstChildOfClass("Humanoid")
 	if not hum or hum.Health <= 0 then return true end
 	if char:GetAttribute("Downed") == true then return true end
@@ -1542,10 +1548,10 @@ local function swingMelee(melee, target, nearbyTargets)
 end
 
 local function reloadGun(gun)
-	if STATE.reloading or not gun then return end
+	if not gun then STATE.reloading = false; return end
 	local char = getChar()
 	local stats = gun:FindFirstChild("Stats")
-	if not char or not stats then return end
+	if not char or not stats then STATE.reloading = false; return end
 
 	local ammoType = stats:GetAttribute("AmmoType")
 	local maxMag = stats:GetAttribute("Capacity") or stats:GetAttribute("MagSize") or stats:GetAttribute("MaxAmmo") or 30
@@ -1610,7 +1616,10 @@ local function engageTarget(target, maxRange, nearestDist, isNight, nearbyTarget
 	local safeToProactiveReload = (nearestDist > 16) and not (isNight and nearestDist <= CONFIG.KITE_SAFE_DIST + 4)
 
 	if mag <= 0 or (mag < math.ceil(maxMag * 0.25) and safeToProactiveReload) then
-		reloadGun(gun)
+		if not STATE.reloading then
+			STATE.reloading = true
+			reloadGun(gun)
+		end
 		if mag <= 0 then return true end
 	end
 
@@ -2083,8 +2092,8 @@ end
 task.spawn(function()
 	while isAlive() do
 		local char = getChar()
-		if isPlayerDead(char) then
-			task.wait(0.5)
+		if isPlayerDead(char) or STATE.reloading then
+			task.wait(0.25)
 			continue
 		end
 		local genPos = getGeneratorPos()
@@ -2135,7 +2144,7 @@ task.spawn(function()
 		local char = getChar()
 		local hrp = getHRP()
 		local curHum = char and char:FindFirstChildOfClass("Humanoid")
-		local isDead = (not char) or (not curHum) or (curHum.Health <= 0) or (char:GetAttribute("Downed") == true)
+		local isDead = isGameOverNow() or (not char) or (char:GetAttribute("Dead") == true) or (not curHum) or (curHum.Health <= 0) or (char:GetAttribute("Downed") == true)
 		if isDead then
 			STATE.wasDead = true
 			STATE.busyAction = false
@@ -2153,7 +2162,7 @@ task.spawn(function()
 			-- Keep IMPORTANT background action running: Auto Play Again when solo
 			local nowDead = tick()
 			if STATE.deadSince == 0 then STATE.deadSince = nowDead end
-			if (nowDead - STATE.deadSince) >= 5.0 and #Players:GetPlayers() <= 1 and (nowDead - STATE.lastVote) > 0.75 then
+			if (nowDead - STATE.deadSince) >= 5.0 and (nowDead - STATE.lastVote) > 0.75 then
 				STATE.lastVote = nowDead
 				local voteRemote = getVotePlayAgainRemote()
 				if voteRemote then
