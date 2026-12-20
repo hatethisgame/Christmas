@@ -514,6 +514,7 @@ local STATE = {
 	healToken = 0,
 	lastVote = 0,
 	deadSince = 0,
+	wasDead = false,
 	crateBlacklist = {},
 	itemBlacklist = {},
 	bloaterBlastZones = {},
@@ -572,6 +573,15 @@ local function getHum()
 	return c and c:FindFirstChildOfClass("Humanoid")
 end
 
+local function isPlayerDead(char)
+	char = char or getChar()
+	if not char then return true end
+	local hum = char:FindFirstChildOfClass("Humanoid")
+	if not hum or hum.Health <= 0 then return true end
+	if char:GetAttribute("Downed") == true then return true end
+	return false
+end
+
 -- loopws forced WalkSpeed maintainer (ported directly from endless)
 RunService.Heartbeat:Connect(function()
 	if not isAlive() or not CONFIG.LOOPWS_ENABLED then return end
@@ -589,7 +599,15 @@ end)
 RunService.Stepped:Connect(function()
 	if not isAlive() then return end
 	local char = getChar()
-	if not char then return end
+	if isPlayerDead(char) then
+		if next(STATE.noclipSavedCollide) ~= nil then
+			for part in pairs(STATE.noclipSavedCollide) do
+				if part and part.Parent then part.CanCollide = true end
+			end
+			STATE.noclipSavedCollide = {}
+		end
+		return
+	end
 	local inNoclip = tick() < STATE.noclipUntil
 	if inNoclip then
 		for _, part in ipairs(char:GetDescendants()) do
@@ -2065,6 +2083,10 @@ end
 task.spawn(function()
 	while isAlive() do
 		local char = getChar()
+		if isPlayerDead(char) then
+			task.wait(0.5)
+			continue
+		end
 		local genPos = getGeneratorPos()
 		local isNight = getDayNightInfo()
 		local now = tick()
@@ -2115,20 +2137,44 @@ task.spawn(function()
 		local curHum = char and char:FindFirstChildOfClass("Humanoid")
 		local isDead = (not char) or (not curHum) or (curHum.Health <= 0) or (char:GetAttribute("Downed") == true)
 		if isDead then
+			STATE.wasDead = true
+			STATE.busyAction = false
+			STATE.usingMed = false
+			STATE.reloading = false
+			STATE.noclipUntil = 0
+			STATE.retreatPos = nil
+			STATE.oppositeWayDir = nil
+			STATE.detourQueue = {}
+			STATE.lockedGoal = nil
+			STATE.stuckAnchorPos = nil
+			STATE.targetStuckStart = 0
+			clearNavPath()
+
+			-- Keep IMPORTANT background action running: Auto Play Again when solo
 			local nowDead = tick()
 			if STATE.deadSince == 0 then STATE.deadSince = nowDead end
 			if (nowDead - STATE.deadSince) >= 5.0 and #Players:GetPlayers() <= 1 and (nowDead - STATE.lastVote) > 0.75 then
 				STATE.lastVote = nowDead
 				local voteRemote = getVotePlayAgainRemote()
 				if voteRemote then
-					setStatus("Dead -> Voting Play Again...")
+					setStatus("Dead -> Paused all tasks (Voting Play Again...)")
 					pcall(function() voteRemote:FireServer() end)
 				end
+			else
+				setStatus("Dead -> Paused all tasks")
 			end
 			task.wait(0.25)
 			continue
 		else
-			STATE.deadSince = 0
+			if STATE.wasDead then
+				STATE.wasDead = false
+				STATE.deadSince = 0
+				STATE.lastMovePos = nil
+				STATE.lastMoveAt = tick()
+				setStatus("Alive -> Resuming all tasks!")
+			else
+				STATE.deadSince = 0
+			end
 		end
 		if not hrp then
 			setStatus("Waiting for HumanoidRootPart...")
