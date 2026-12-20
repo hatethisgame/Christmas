@@ -19,7 +19,7 @@ local MY_RUN_ID = getgenv().__EVENT_DEF_RUN_ID
 -- ============================================================
 -- LOBBY AUTO-JOIN (ported directly from endless)
 -- ============================================================
-local LOBBY_PLACE_ID = 80046280333935
+local LOBBY_PLACE_ID = 99243942726617
 local LOBBY_OCCUPIED_RADIUS = 9
 local ALLOWED_LOBBY_ROOMS = { ["1"] = true, ["2"] = true, ["3"] = true }
 local LOBBY_RETREAT_STUDS = 10
