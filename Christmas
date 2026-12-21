@@ -498,6 +498,12 @@ local STATE = {
 	presentsCollected = 0,
 	presentsDone = false,
 	wasNight = false,
+	cachedTimerLabel = nil,
+	lastTimerText = nil,
+	lastTimerChangeAt = 0,
+	lastTimerScanAt = 0,
+	remainingEventSeen = false,
+	remainingEventFinished = false,
 	shotCounter = 0,
 	lastShot = 0,
 	lastMelee = 0,
@@ -1261,6 +1267,79 @@ local function parseClockSeconds(text)
 	end
 	return nil
 end
+
+-- Ported directly from endless: detect "remaining zombies" HUD event or frozen timer
+local function findTimerLabel(playerGui)
+	if STATE.cachedTimerLabel and STATE.cachedTimerLabel.Parent and STATE.cachedTimerLabel.Visible then
+		local txt = STATE.cachedTimerLabel.Text or ""
+		if txt:match("%d+:%d%d") or txt:lower():find("remaining") then
+			return STATE.cachedTimerLabel
+		end
+	end
+	STATE.cachedTimerLabel = nil
+
+	local bestLabel = nil
+	local bestScore = -1
+	for _, desc in ipairs(playerGui:GetDescendants()) do
+		if desc:IsA("TextLabel") and desc.Visible then
+			local txt = desc.Text or ""
+			if #txt > 0 and #txt <= 64 then
+				local lower = txt:lower()
+				local hasClock = txt:match("%d+:%d%d") ~= nil
+				local hasRemaining = lower:find("remaining") ~= nil
+				if hasClock or hasRemaining then
+					local score = (hasClock and 10 or 0) + (hasRemaining and 8 or 0)
+					local nameLower = desc.Name:lower()
+					if nameLower:find("time") or nameLower:find("clock") or nameLower:find("wave") or nameLower:find("timer") then
+						score = score + 5
+					end
+					if score > bestScore then
+						bestScore = score
+						bestLabel = desc
+					end
+				end
+			end
+		end
+	end
+	STATE.cachedTimerLabel = bestLabel
+	return bestLabel
+end
+
+local function isRemainingZombiesEventActive(now)
+	local playerGui = lp:FindFirstChildOfClass("PlayerGui")
+	if not playerGui then return false end
+
+	if now - STATE.lastTimerScanAt >= 1.5 or not STATE.cachedTimerLabel or not STATE.cachedTimerLabel.Parent then
+		STATE.lastTimerScanAt = now
+		findTimerLabel(playerGui)
+	end
+
+	if not STATE.cachedTimerLabel then
+		return false
+	end
+
+	local txt = tostring(STATE.cachedTimerLabel.Text or "")
+	local lower = txt:lower()
+
+	if lower:find("remaining") then
+		return true
+	end
+
+	local clockStr = txt:match("(%d+:%d%d)")
+	if clockStr then
+		if STATE.lastTimerText ~= clockStr then
+			STATE.lastTimerText = clockStr
+			STATE.lastTimerChangeAt = now
+			return false
+		end
+		if (now - STATE.lastTimerChangeAt) >= 1.35 then
+			return true
+		end
+	end
+
+	return false
+end
+
 
 local function getDayNightInfo()
 	local isNight = false
@@ -2200,9 +2279,20 @@ task.spawn(function()
 		if STATE.wasNight and not isNight then
 			STATE.presentsCollected = 0
 			STATE.presentsDone = false
+			STATE.remainingEventSeen = false
+			STATE.remainingEventFinished = false
 			setStatus("New Day -> Reset Present collection")
 		end
 		STATE.wasNight = isNight
+
+		if isNight then
+			local remActive = isRemainingZombiesEventActive(nowTick)
+			if remActive then
+				STATE.remainingEventSeen = true
+			elseif STATE.remainingEventSeen and not remActive then
+				STATE.remainingEventFinished = true
+			end
+		end
 		local hp, maxHp = getGeneratorHP()
 		local needsRepair = (genPos ~= nil and hp ~= nil and maxHp ~= nil and hp < maxHp and findTool(CONFIG.REPAIR_HAMMER_NAME) ~= nil)
 
@@ -2238,7 +2328,10 @@ task.spawn(function()
 			end
 		end
 
-		if isNight and genPos then
+		if isNight and STATE.remainingEventFinished then
+			if hum then hum:MoveTo(myPos) end
+			setStatus("Night: Remaining zombies event finished -> Staying still until day")
+		elseif isNight and genPos then
 			local closeToGen, _, closeGenPos = getNearestZombieFromPoint(genPos, CONFIG.REPAIR_CLEAR_RANGE)
 			if needsRepair and not closeToGen then
 				repairGenerator()
