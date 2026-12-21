@@ -1341,6 +1341,20 @@ local function isRemainingZombiesEventActive(now)
 end
 
 
+local function isRemainingCountZero()
+	if not STATE.cachedTimerLabel or not STATE.cachedTimerLabel.Parent then
+		return false
+	end
+	local lower = tostring(STATE.cachedTimerLabel.Text or ""):lower()
+	if lower:find("remaining") then
+		local num = lower:match("remaining%D*(%d+)") or lower:match("(%d+)%D*remaining")
+		if num and tonumber(num) == 0 then
+			return true
+		end
+	end
+	return false
+end
+
 local function getDayNightInfo()
 	local isNight = false
 	local timeLeft = nil
@@ -2287,7 +2301,9 @@ task.spawn(function()
 
 		if isNight then
 			local remActive = isRemainingZombiesEventActive(nowTick)
-			if remActive then
+			if isRemainingCountZero() then
+				STATE.remainingEventFinished = true
+			elseif remActive then
 				STATE.remainingEventSeen = true
 			elseif STATE.remainingEventSeen and not remActive then
 				STATE.remainingEventFinished = true
@@ -2329,8 +2345,13 @@ task.spawn(function()
 		end
 
 		if isNight and STATE.remainingEventFinished then
-			if hum then hum:MoveTo(myPos) end
-			setStatus("Night: Remaining zombies event finished -> Staying still until day")
+			if genPos and flatDist(myPos, genPos) > 10 then
+				setStatus("Night: Remaining = 0 / finished -> Returning to Generator until day")
+				steerToward(genPos)
+			else
+				if hum then hum:MoveTo(myPos) end
+				setStatus("Night: Remaining = 0 / finished -> Standing at Generator until day")
+			end
 		elseif isNight and genPos then
 			local closeToGen, _, closeGenPos = getNearestZombieFromPoint(genPos, CONFIG.REPAIR_CLEAR_RANGE)
 			if needsRepair and not closeToGen then
