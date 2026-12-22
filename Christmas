@@ -1878,7 +1878,7 @@ local function cancelActiveHeal(med, endUse, char, hum)
 	end
 end
 
-local function if not standStillRepairOnly then updateAutoHeal(char, hum, myPos, nearestDist) end
+local function updateAutoHeal(char, hum, myPos, nearestDist)
 	if not char or not hum or hum.Health <= 0 then return end
 	local zombieInDanger = nearestDist <= CONFIG.HEAL_DANGER_RADIUS
 
@@ -2332,7 +2332,7 @@ task.spawn(function()
 
 		-- Auto-Heal (Medkit / Bandage from endless)
 		local hum = getHum()
-		updateAutoHeal(char, hum, myPos, nearestDist)
+		if not standStillRepairOnly then updateAutoHeal(char, hum, myPos, nearestDist) end
 
 		-- Active escape from dying Bloater blast zone
 		local nearBlast, blastPos = isNearBloaterBlast(myPos, nowTick, 2)
