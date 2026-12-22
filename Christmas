@@ -1878,7 +1878,7 @@ local function cancelActiveHeal(med, endUse, char, hum)
 	end
 end
 
-local function updateAutoHeal(char, hum, myPos, nearestDist)
+local function if not standStillRepairOnly then updateAutoHeal(char, hum, myPos, nearestDist) end
 	if not char or not hum or hum.Health <= 0 then return end
 	local zombieInDanger = nearestDist <= CONFIG.HEAL_DANGER_RADIUS
 
@@ -2185,7 +2185,7 @@ end
 task.spawn(function()
 	while isAlive() do
 		local char = getChar()
-		if isPlayerDead(char) or STATE.reloading then
+		if isPlayerDead(char) or STATE.reloading or (getDayNightInfo() and STATE.remainingEventFinished) then
 			task.wait(0.25)
 			continue
 		end
@@ -2295,6 +2295,8 @@ task.spawn(function()
 			STATE.presentsDone = false
 			STATE.remainingEventSeen = false
 			STATE.remainingEventFinished = false
+			STATE.lastTimerText = nil
+			STATE.lastTimerChangeAt = nowTick
 			setStatus("New Day -> Reset Present collection")
 		end
 		STATE.wasNight = isNight
@@ -2315,12 +2317,16 @@ task.spawn(function()
 		local spacing = isNight and CONFIG.KITE_SAFE_DIST or CONFIG.SPACING_RADIUS
 		local nearestZ, nearestDist, nearestZPos, repulse, countInShoot, nearbyTargets = scanZombies(myPos, spacing)
 
-		-- Background Auras (from endless): Crate Open Aura + Collect Aura
-		runCrateOpenAura(myPos, nowTick)
-		runCollectAura(myPos, nowTick)
+		local standStillRepairOnly = (isNight and STATE.remainingEventFinished)
+
+		-- Background Auras (from endless): paused during stand-still repair-only mode
+		if not standStillRepairOnly then
+			runCrateOpenAura(myPos, nowTick)
+			runCollectAura(myPos, nowTick)
+		end
 
 		-- Kill Aura: immediately hit any zombie inside KILL_AURA_RADIUS (even if holding gun? fallback melee when no gun)
-		if not STATE.busyAction and not STATE.usingMed and #nearbyTargets > 0 and not getBestGun(true) then
+		if not standStillRepairOnly and not STATE.busyAction and not STATE.usingMed and #nearbyTargets > 0 and not getBestGun(true) then
 			swingMelee(getBestMelee(), nearestZ, nearbyTargets)
 		end
 
@@ -2330,7 +2336,7 @@ task.spawn(function()
 
 		-- Active escape from dying Bloater blast zone
 		local nearBlast, blastPos = isNearBloaterBlast(myPos, nowTick, 2)
-		if nearBlast and blastPos then
+		if not standStillRepairOnly and nearBlast and blastPos then
 			local awayDir = Vector3.new(myPos.X - blastPos.X, 0, myPos.Z - blastPos.Z)
 			local safeDir = chooseSafeKiteDirection(myPos, awayDir, char, STATE.detourSign)
 			setStatus("Escaping Bloater blast!")
@@ -2338,19 +2344,22 @@ task.spawn(function()
 		end
 
 		-- Passive ranged/melee defense (like endless: skip while healing)
-		if not STATE.usingMed and nearestZ and nearestDist <= CONFIG.SHOOT_RANGE then
+		if not standStillRepairOnly and not STATE.usingMed and nearestZ and nearestDist <= CONFIG.SHOOT_RANGE then
 			if not STATE.busyAction then
 				engageTarget(nearestZ, CONFIG.SHOOT_RANGE, nearestDist, isNight, nearbyTargets, countInShoot)
 			end
 		end
 
-		if isNight and STATE.remainingEventFinished then
+		if standStillRepairOnly then
 			if genPos and flatDist(myPos, genPos) > 10 then
-				setStatus("Night: Remaining = 0 / finished -> Returning to Generator until day")
+				setStatus("Night: Remaining = 0 / finished -> Returning to Generator (repair only)")
 				steerToward(genPos)
+			elseif needsRepair then
+				setStatus("Night: Standing at Generator -> Repairing only")
+				repairGenerator()
 			else
 				if hum then hum:MoveTo(myPos) end
-				setStatus("Night: Remaining = 0 / finished -> Standing at Generator until day")
+				setStatus("Night: Remaining = 0 / finished -> Standing still at Generator until day")
 			end
 		elseif isNight and genPos then
 			local closeToGen, _, closeGenPos = getNearestZombieFromPoint(genPos, CONFIG.REPAIR_CLEAR_RANGE)
