@@ -1,4 +1,4 @@
--- Event Defense Automation (Generator / Christmas Tree Defense)
+l-- Event Defense Automation (Generator / Christmas Tree Defense)
 -- Movement, loopws, kiting & combat ported directly from endless + sack logic from fuel_hauler
 
 if not game:IsLoaded() then game.Loaded:Wait() end
@@ -516,7 +516,11 @@ local STATE = {
 	lastChampionSummon = 0,
 	detourSign = 1,
 	reloading = false,
+	reloadStartedAt = 0,
+	reloadToken = 0,
 	busyAction = false,
+	busyActionStartedAt = 0,
+	lastDebugLogAt = 0,
 	usingMed = false,
 	healToken = 0,
 	lastVote = 0,
@@ -1374,15 +1378,20 @@ local function getDayNightInfo()
 		for _, desc in ipairs(timerFrame:GetDescendants()) do
 			if desc:IsA("TextLabel") then
 				local txt = (desc.Text or ""):lower()
-				if txt:find("night") or txt:find("horde") or txt:find("survive") then
-					isNight = true
-					hasNightHint = true
-				elseif txt:find("day") or txt:find("prepare") or txt:find("loot") then
-					isNight = false
-					hasNightHint = true
+				if not hasNightHint then
+					if txt:find("night") or txt:find("horde") or txt:find("survive") then
+						isNight = true
+						hasNightHint = true
+					elseif txt:find("day") or txt:find("prepare") or txt:find("loot") then
+						isNight = false
+						hasNightHint = true
+					end
 				end
 				if not timeLeft then
 					timeLeft = parseClockSeconds(desc.Text)
+				end
+				if hasNightHint and timeLeft then
+					break
 				end
 			end
 		end
@@ -1642,14 +1651,17 @@ local function swingMelee(melee, target, nearbyTargets)
 end
 
 local function reloadGun(gun)
-	if not gun then STATE.reloading = false; return end
+	if not gun then STATE.reloading = false; STATE.reloadStartedAt = 0; return end
 	local char = getChar()
 	local stats = gun:FindFirstChild("Stats")
-	if not char or not stats then STATE.reloading = false; return end
+	if not char or not stats then STATE.reloading = false; STATE.reloadStartedAt = 0; return end
 
 	local ammoType = stats:GetAttribute("AmmoType")
 	local maxMag = stats:GetAttribute("Capacity") or stats:GetAttribute("MagSize") or stats:GetAttribute("MaxAmmo") or 30
 	STATE.reloading = true
+	STATE.reloadStartedAt = tick()
+	STATE.reloadToken = (STATE.reloadToken or 0) + 1
+	local myReloadToken = STATE.reloadToken
 
 	task.spawn(function()
 		pcall(function()
@@ -1684,7 +1696,10 @@ local function reloadGun(gun)
 				end
 			end
 		end)
-		STATE.reloading = false
+		if STATE.reloadToken == myReloadToken then
+			STATE.reloading = false
+			STATE.reloadStartedAt = 0
+		end
 	end)
 end
 
@@ -1712,6 +1727,7 @@ local function engageTarget(target, maxRange, nearestDist, isNight, nearbyTarget
 	if mag <= 0 or (mag < math.ceil(maxMag * 0.25) and safeToProactiveReload) then
 		if not STATE.reloading then
 			STATE.reloading = true
+			STATE.reloadStartedAt = tick()
 			reloadGun(gun)
 		end
 		if mag <= 0 then return true end
@@ -2186,15 +2202,21 @@ end
 task.spawn(function()
 	while isAlive() do
 		local char = getChar()
-		if isPlayerDead(char) or STATE.reloading then
+		local now = tick()
+		if STATE.reloading and STATE.reloadStartedAt > 0 and (now - STATE.reloadStartedAt) >= 5.0 then
+			print("[Event Defense] Watchdog: reset stuck STATE.reloading")
+			STATE.reloading = false
+			STATE.reloadStartedAt = 0
+			STATE.reloadToken = (STATE.reloadToken or 0) + 1
+		end
+		if isPlayerDead(char) or STATE.reloading or STATE.busyAction or STATE.usingMed then
 			task.wait(0.25)
 			continue
 		end
 		local genPos = getGeneratorPos()
 		local isNight = getDayNightInfo()
-		local now = tick()
 
-		if char and not STATE.reloading and now - STATE.lastMuscleSummon >= CONFIG.AUTO_SUMMON_INTERVAL then
+		if char and not STATE.reloading and not STATE.busyAction and not STATE.usingMed and now - STATE.lastMuscleSummon >= CONFIG.AUTO_SUMMON_INTERVAL then
 			local summonTool = findTool("Summon")
 			local summonRemote = summonTool and summonTool:FindFirstChild("Summon")
 			if summonTool and summonRemote and summonRemote:IsA("RemoteFunction") then
@@ -2242,8 +2264,11 @@ task.spawn(function()
 		if isDead then
 			STATE.wasDead = true
 			STATE.busyAction = false
+			STATE.busyActionStartedAt = 0
 			STATE.usingMed = false
 			STATE.reloading = false
+			STATE.reloadStartedAt = 0
+			STATE.reloadToken = (STATE.reloadToken or 0) + 1
 			STATE.noclipUntil = 0
 			STATE.retreatPos = nil
 			STATE.oppositeWayDir = nil
@@ -2287,6 +2312,17 @@ task.spawn(function()
 
 		local myPos = hrp.Position
 		local nowTick = tick()
+		if STATE.reloading and STATE.reloadStartedAt > 0 and (nowTick - STATE.reloadStartedAt) >= 5.0 then
+			print("[Event Defense] Watchdog: reset stuck STATE.reloading (main loop)")
+			STATE.reloading = false
+			STATE.reloadStartedAt = 0
+			STATE.reloadToken = (STATE.reloadToken or 0) + 1
+		end
+		if STATE.busyAction and STATE.busyActionStartedAt > 0 and (nowTick - STATE.busyActionStartedAt) >= 10.0 then
+			print("[Event Defense] Watchdog: reset stuck STATE.busyAction (main loop)")
+			STATE.busyAction = false
+			STATE.busyActionStartedAt = 0
+		end
 		updateBloaterBlastZones(nowTick)
 		refreshForbiddenBorderPositions(nowTick)
 		local genPos = getGeneratorPos()
@@ -2358,6 +2394,11 @@ task.spawn(function()
 		local nearestZ, nearestDist, nearestZPos, repulse, countInShoot, nearbyTargets = scanZombies(myPos, spacing)
 
 		local standStillRepairOnly = (isNight and STATE.remainingEventFinished)
+		if (nowTick - (STATE.lastDebugLogAt or 0)) >= 15.0 then
+			STATE.lastDebugLogAt = nowTick
+			print(string.format("[Event Defense] Debug | isNight=%s | remFinished=%s | standStill=%s | reloading=%s | busy=%s",
+				tostring(isNight), tostring(STATE.remainingEventFinished), tostring(standStillRepairOnly), tostring(STATE.reloading), tostring(STATE.busyAction)))
+		end
 
 		-- Background Auras (from endless): paused during stand-still repair-only mode
 		if not standStillRepairOnly then
@@ -2384,9 +2425,11 @@ task.spawn(function()
 		end
 
 		-- Passive ranged/melee defense (like endless: skip while healing)
+		local engagedThisTick = false
 		if not standStillRepairOnly and not STATE.usingMed and nearestZ and nearestDist <= CONFIG.SHOOT_RANGE then
 			if not STATE.busyAction then
 				engageTarget(nearestZ, CONFIG.SHOOT_RANGE, nearestDist, isNight, nearbyTargets, countInShoot)
+				engagedThisTick = true
 			end
 		end
 
@@ -2434,7 +2477,9 @@ task.spawn(function()
 							steerToward(myPos + flatToZ.Unit * math.min(flatToZ.Magnitude, 24))
 						end
 					end
-					engageTarget(target, CONFIG.SHOOT_RANGE, dToTarget, true, nearbyTargets, countInShoot)
+					if not engagedThisTick and not STATE.usingMed and not STATE.busyAction then
+						engageTarget(target, CONFIG.SHOOT_RANGE, dToTarget, true, nearbyTargets, countInShoot)
+					end
 				else
 					if flatDist(myPos, genPos) > 12 then
 						setStatus("Night: Returning to Generator")
@@ -2465,12 +2510,17 @@ task.spawn(function()
 						steerToward(pos)
 					else
 						STATE.busyAction = true
+						STATE.busyActionStartedAt = tick()
 						task.spawn(function()
-							setStatus("Dropping " .. STATE.presentsCollected .. " Presents at Generator")
-							dropItemsFromSack(STATE.presentsCollected, pos)
-							STATE.presentsDone = true
-							STATE.lockedGoal = nil
+							local ok, err = pcall(function()
+								setStatus("Dropping " .. STATE.presentsCollected .. " Presents at Generator")
+								dropItemsFromSack(STATE.presentsCollected, pos)
+								STATE.presentsDone = true
+								STATE.lockedGoal = nil
+							end)
+							if not ok then warn("[Event Defense] present_return error:", err) end
 							STATE.busyAction = false
+							STATE.busyActionStartedAt = 0
 						end)
 					end
 				elseif kind == "supply" or kind == "crate" then
@@ -2505,27 +2555,32 @@ task.spawn(function()
 						steerToward(pos)
 					elseif not STATE.countedItems[obj] then
 						STATE.busyAction = true
+						STATE.busyActionStartedAt = tick()
 						STATE.itemBlacklist[obj] = tick() + 60
 						STATE.lockedGoal = nil
 						task.spawn(function()
-							local dropped = workspace:FindFirstChild("DroppedItems")
-							if obj.Parent == dropped and not STATE.countedItems[obj] then
-								local ok = storeItemInSack(obj)
-								if ok and not STATE.countedItems[obj] then
-									STATE.countedItems[obj] = true
-									if kind == "scrap" then
-										STATE.scrapCollected = math.min(CONFIG.SCRAP_TARGET, STATE.scrapCollected + 1)
-										setStatus("Stored Scrap (" .. STATE.scrapCollected .. "/" .. CONFIG.SCRAP_TARGET .. ")")
-									else
-										STATE.presentsCollected = math.min(CONFIG.PRESENT_TARGET, STATE.presentsCollected + 1)
-										setStatus("Stored Present (" .. STATE.presentsCollected .. "/" .. CONFIG.PRESENT_TARGET .. ")")
+							local okCall, err = pcall(function()
+								local dropped = workspace:FindFirstChild("DroppedItems")
+								if obj.Parent == dropped and not STATE.countedItems[obj] then
+									local ok = storeItemInSack(obj)
+									if ok and not STATE.countedItems[obj] then
+										STATE.countedItems[obj] = true
+										if kind == "scrap" then
+											STATE.scrapCollected = math.min(CONFIG.SCRAP_TARGET, STATE.scrapCollected + 1)
+											setStatus("Stored Scrap (" .. STATE.scrapCollected .. "/" .. CONFIG.SCRAP_TARGET .. ")")
+										else
+											STATE.presentsCollected = math.min(CONFIG.PRESENT_TARGET, STATE.presentsCollected + 1)
+											setStatus("Stored Present (" .. STATE.presentsCollected .. "/" .. CONFIG.PRESENT_TARGET .. ")")
+										end
+									elseif not ok then
+										STATE.itemBlacklist[obj] = tick() + 15
+										setStatus("Failed to store " .. kind .. ", skipping")
 									end
-								elseif not ok then
-									STATE.itemBlacklist[obj] = tick() + 15
-									setStatus("Failed to store " .. kind .. ", skipping")
 								end
-							end
+							end)
+							if not okCall then warn("[Event Defense] store error:", err) end
 							STATE.busyAction = false
+							STATE.busyActionStartedAt = 0
 						end)
 					end
 				elseif kind == "shredder" then
@@ -2534,33 +2589,38 @@ task.spawn(function()
 						steerToward(pos)
 					else
 						STATE.busyAction = true
+						STATE.busyActionStartedAt = tick()
 						task.spawn(function()
-							if not STATE.scrapDeposited then
-								setStatus("Dropping Scrap right into Shredder")
-								dropItemsFromSack(STATE.scrapCollected, pos)
-								STATE.scrapDeposited = true
-								task.wait(0.4)
-							end
-							local craftRemote = getCraftRemote()
-							if craftRemote and craftRemote:IsA("RemoteFunction") then
-								setStatus("Crafting Repair Hammer...")
-								pcall(function() craftRemote:InvokeServer(CONFIG.REPAIR_HAMMER_NAME) end)
-								task.wait(0.35)
-							else
-								for _, p in ipairs(obj:GetDescendants()) do
-									if p:IsA("ProximityPrompt") and p.Enabled then
-										local label = ((p.ActionText or "") .. " " .. (p.ObjectText or "")):lower()
-										for _, kw in ipairs(CONFIG.REPAIR_HAMMER_PROMPT_KEYWORDS) do
-											if label:find(kw) then
-												triggerInstantPrompt(p)
-												task.wait(0.25)
-												break
+							local okCall, err = pcall(function()
+								if not STATE.scrapDeposited then
+									setStatus("Dropping Scrap right into Shredder")
+									dropItemsFromSack(STATE.scrapCollected, pos)
+									STATE.scrapDeposited = true
+									task.wait(0.4)
+								end
+								local craftRemote = getCraftRemote()
+								if craftRemote and craftRemote:IsA("RemoteFunction") then
+									setStatus("Crafting Repair Hammer...")
+									pcall(function() craftRemote:InvokeServer(CONFIG.REPAIR_HAMMER_NAME) end)
+									task.wait(0.35)
+								else
+									for _, p in ipairs(obj:GetDescendants()) do
+										if p:IsA("ProximityPrompt") and p.Enabled then
+											local label = ((p.ActionText or "") .. " " .. (p.ObjectText or "")):lower()
+											for _, kw in ipairs(CONFIG.REPAIR_HAMMER_PROMPT_KEYWORDS) do
+												if label:find(kw) then
+													triggerInstantPrompt(p)
+													task.wait(0.25)
+													break
+												end
 											end
 										end
 									end
 								end
-							end
+							end)
+							if not okCall then warn("[Event Defense] shredder error:", err) end
 							STATE.busyAction = false
+							STATE.busyActionStartedAt = 0
 						end)
 					end
 				end
