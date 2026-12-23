@@ -402,7 +402,7 @@ local CONFIG = {
 	HEAL_DANGER_RADIUS = 10,         -- จาก endless: ยกเลิกฮีลถ้าซอมบี้เข้ามาใน 10 studs
 
 	-- Combat & Kiting (from endless + event defense rules)
-	SHOOT_RANGE = 50,                -- ระยะยิงมาตรฐานแบบ endless
+	SHOOT_RANGE = 35,                -- ระยะยิงมาตรฐานแบบ endless
 	MACHINE_GUN_CROWD_THRESHOLD = 5, -- เหมือน endless: ซอมบี้ใน 50 studs >= 5 ให้สลับใช้ปืนกล
 	KITE_SAFE_DIST = 22,             -- ระยะปลอดภัยตอนกลางคืน (แบบ endless)
 	DAY_KITE_DIST = 13,              -- กลางวัน: ถ้าซอมบี้ใกล้กว่า 13 studs ให้ถอยแบบ kite (แบบ endless)
@@ -425,7 +425,10 @@ local CONFIG = {
 	STUCK_CHANGE_TARGET_SECONDS = 10.0, -- เหมือน endless: ติดเป้าหมายเดิมเกิน 10 วิ -> เดินออกฝั่งตรงข้าม
 	BLACKLIST_DURATION_SECONDS = 45,   -- เหมือน endless: blacklist เป้าหมายที่ติด 45 วิ
 	NIGHT_LEASH_RADIUS = 55,
-	TREE_AVOID_RADIUS = 25,          -- ดึงซอมบี้ออกห่างต้นคริสต์มาสอย่างน้อย 25 studs ช่วง remaining event         -- แรงดึงกลับให้อยู่รอบ Generator ตอนกลางคืน
+	TREE_AVOID_RADIUS = 25,          -- ดึงซอมบี้ออกห่างต้นคริสต์มาสอย่างน้อย 25 studs ช่วง remaining event
+	DISTRACT_PULL_DIST = 2,          -- เข้าใกล้ซอมบี้ 2 studs เพื่อดึง aggro ชั่วคราว (ไม่ยืนแช่)
+	DISTRACT_PULL_DURATION = 2.0,    -- ค้างระยะ 2 studs ไม่เกิน 2 วินาทีแล้วลากออก
+	DISTRACT_COOLDOWN = 4.0,         -- เว้นระยะก่อนดึงซ้ำ         -- แรงดึงกลับให้อยู่รอบ Generator ตอนกลางคืน
 
 	-- Day Tasks
 	SCRAP_TARGET = 3,
@@ -522,6 +525,10 @@ local STATE = {
 	busyAction = false,
 	busyActionStartedAt = 0,
 	lastDebugLogAt = 0,
+	distractTarget = nil,
+	distractPhase = "idle",
+	distractPullUntil = 0,
+	distractCooldownUntil = 0,
 	usingMed = false,
 	healToken = 0,
 	lastVote = 0,
@@ -2273,6 +2280,10 @@ task.spawn(function()
 			STATE.reloading = false
 			STATE.reloadStartedAt = 0
 			STATE.reloadToken = (STATE.reloadToken or 0) + 1
+			STATE.distractTarget = nil
+			STATE.distractPhase = "idle"
+			STATE.distractPullUntil = 0
+			STATE.distractCooldownUntil = 0
 			STATE.noclipUntil = 0
 			STATE.retreatPos = nil
 			STATE.oppositeWayDir = nil
@@ -2337,6 +2348,10 @@ task.spawn(function()
 			STATE.remainingEventSeen = false
 			STATE.remainingEventFinished = false
 			STATE.remainingMissingSince = 0
+			STATE.distractTarget = nil
+			STATE.distractPhase = "idle"
+			STATE.distractPullUntil = 0
+			STATE.distractCooldownUntil = 0
 			STATE.lastTimerText = nil
 			STATE.lastTimerChangeAt = nowTick
 			setStatus("New Day -> Reset Present collection")
@@ -2463,22 +2478,62 @@ task.spawn(function()
 					local inRemainingEvent = (STATE.remainingEventSeen and not STATE.remainingEventFinished)
 					local fromGen = Vector3.new(myPos.X - genPos.X, 0, myPos.Z - genPos.Z)
 					local distToGen = fromGen.Magnitude
-					local tooCloseToTree = (inRemainingEvent and distToGen < CONFIG.TREE_AVOID_RADIUS)
-					if dToTarget <= CONFIG.KITE_SAFE_DIST or tooCloseToTree then
-						-- endless-style repulse kiting + orbit/leash around Generator (25-55 stud ring during remaining event)
+					local zFromGen = Vector3.new(targetPos.X - genPos.X, 0, targetPos.Z - genPos.Z)
+					local targetDistToGen = zFromGen.Magnitude
+					local outUnit = (targetDistToGen > 0.1) and zFromGen.Unit or ((distToGen > 0.1) and fromGen.Unit or Vector3.new(1, 0, 0))
+
+					if inRemainingEvent then
+						if targetDistToGen < CONFIG.TREE_AVOID_RADIUS and STATE.distractPhase == "idle" and nowTick >= (STATE.distractCooldownUntil or 0) then
+							STATE.distractTarget = target
+							STATE.distractPhase = "pull"
+							STATE.distractPullUntil = 0
+						end
+					else
+						STATE.distractPhase = "idle"
+						STATE.distractPullUntil = 0
+					end
+
+					if inRemainingEvent and STATE.distractPhase == "pull" then
+						if targetDistToGen >= CONFIG.TREE_AVOID_RADIUS then
+							STATE.distractPhase = "idle"
+							STATE.distractPullUntil = 0
+						else
+							local pullPoint = targetPos + outUnit * CONFIG.DISTRACT_PULL_DIST
+							if dToTarget <= (CONFIG.DISTRACT_PULL_DIST + 2.5) and STATE.distractPullUntil == 0 then
+								STATE.distractPullUntil = nowTick + CONFIG.DISTRACT_PULL_DURATION
+							end
+							if STATE.distractPullUntil > 0 and nowTick >= STATE.distractPullUntil then
+								STATE.distractPhase = "drag"
+								STATE.distractPullUntil = 0
+							else
+								local rem = (STATE.distractPullUntil > 0) and math.max(0, STATE.distractPullUntil - nowTick) or 0
+								setStatus(rem > 0 and string.format("Night: Distracting aggro (2 studs, %.1fs left)", rem) or ("Night: Moving to distract zombie (" .. math.floor(dToTarget) .. " studs)"))
+								steerToward(pullPoint)
+							end
+						end
+					elseif inRemainingEvent and STATE.distractPhase == "drag" then
+						if distToGen >= CONFIG.TREE_AVOID_RADIUS then
+							STATE.distractPhase = "idle"
+							STATE.distractCooldownUntil = nowTick + CONFIG.DISTRACT_COOLDOWN
+						else
+							local tangent = Vector3.new(-outUnit.Z, 0, outUnit.X) * STATE.detourSign * 0.5
+							local dragDir = chooseSafeKiteDirection(myPos, outUnit * 2.4 + tangent, char, STATE.detourSign)
+							setStatus("Night: Dragging zombies out from tree (" .. math.floor(distToGen) .. " studs)")
+							steerToward(myPos + dragDir * 24)
+						end
+					elseif dToTarget <= CONFIG.KITE_SAFE_DIST then
+						-- endless-style repulse kiting + orbit/leash around Generator (avoid pushing behind tree)
 						local rawDir = repulse.Magnitude > 0.05 and repulse or Vector3.new(myPos.X - targetPos.X, 0, myPos.Z - targetPos.Z)
 						if inRemainingEvent and distToGen < CONFIG.TREE_AVOID_RADIUS then
-							local outUnit = (distToGen > 0.1) and fromGen.Unit or Vector3.new(1, 0, 0)
-							local push = outUnit * 2.4
-							local tangent = Vector3.new(-outUnit.Z, 0, outUnit.X) * STATE.detourSign * 0.8
-							rawDir = rawDir + push + tangent
+							local tangent = Vector3.new(-outUnit.Z, 0, outUnit.X) * STATE.detourSign * 0.6
+							rawDir = rawDir + outUnit * 2.0 + tangent
 						elseif distToGen > CONFIG.NIGHT_LEASH_RADIUS then
 							local pull = (-fromGen).Unit * 1.4
 							local tangent = Vector3.new(fromGen.Unit.Z, 0, -fromGen.Unit.X) * STATE.detourSign * 0.6
 							rawDir = rawDir + pull + tangent
 						end
 						local safeDir = chooseSafeKiteDirection(myPos, rawDir, char, STATE.detourSign)
-						setStatus(tooCloseToTree and ("Night: Dragging zombies out from tree (" .. math.floor(distToGen) .. "m)") or ("Night: Kiting (" .. math.floor(dToTarget) .. " studs)"))
+						setStatus("Night: Kiting (" .. math.floor(dToTarget) .. " studs)")
 						steerToward(myPos + safeDir * 22)
 					else
 						-- Approach to shooting range (~24 studs)
