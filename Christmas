@@ -407,7 +407,7 @@ local CONFIG = {
 	KITE_SAFE_DIST = 22,             -- ระยะปลอดภัยตอนกลางคืน (แบบ endless)
 	DAY_KITE_DIST = 13,              -- กลางวัน: ถ้าซอมบี้ใกล้กว่า 13 studs ให้ถอยแบบ kite (แบบ endless)
 	DAY_DEFENSE_RANGE = 10,          -- กลางวัน: ยิงป้องกันตัวในระยะ 10 studs
-	NIGHT_SCAN_RANGE = 650,          -- กลางคืน: ตรวจหาซอมบี้รอบ Generator 650 studs
+	NIGHT_SCAN_RANGE = 400,          -- กลางคืน: ตรวจหาซอมบี้รอบ Generator 400 studs
 	REPAIR_CLEAR_RANGE = 40,         -- ก่อนซ่อม Generator: เคลียร์ซอมบี้ในระยะ 40 studs รอบ Generator ก่อน
 	SPACING_RADIUS = 34,             -- รัศมีรวมแรงผลักหลบซอมบี้หลายตัว (แบบ endless)
 	AURA_COLLECT_RADIUS = 25,        -- รัศมีเก็บ ammo/อาวุธอัตโนมัติ (จาก endless)
@@ -504,6 +504,7 @@ local STATE = {
 	lastTimerScanAt = 0,
 	remainingEventSeen = false,
 	remainingEventFinished = false,
+	remainingMissingSince = 0,
 	shotCounter = 0,
 	lastShot = 0,
 	lastMelee = 0,
@@ -2185,7 +2186,7 @@ end
 task.spawn(function()
 	while isAlive() do
 		local char = getChar()
-		if isPlayerDead(char) or STATE.reloading or (getDayNightInfo() and STATE.remainingEventFinished) then
+		if isPlayerDead(char) or STATE.reloading then
 			task.wait(0.25)
 			continue
 		end
@@ -2193,7 +2194,7 @@ task.spawn(function()
 		local isNight = getDayNightInfo()
 		local now = tick()
 
-		if char and not STATE.busyAction and not STATE.usingMed and now - STATE.lastMuscleSummon >= CONFIG.AUTO_SUMMON_INTERVAL then
+		if char and not STATE.reloading and now - STATE.lastMuscleSummon >= CONFIG.AUTO_SUMMON_INTERVAL then
 			local summonTool = findTool("Summon")
 			local summonRemote = summonTool and summonTool:FindFirstChild("Summon")
 			if summonTool and summonRemote and summonRemote:IsA("RemoteFunction") then
@@ -2213,7 +2214,7 @@ task.spawn(function()
 			end
 		end
 
-		if isNight and genPos and now - STATE.lastChampionSummon >= CONFIG.CHAMPION_COOLDOWN then
+		if isNight and not STATE.remainingEventFinished and genPos and now - STATE.lastChampionSummon >= CONFIG.CHAMPION_COOLDOWN then
 			if getNearestZombieFromPoint(genPos, CONFIG.NIGHT_SCAN_RANGE) then
 				local champ = findTool(CONFIG.CHAMPION_TOOL_NAME)
 				if champ then
@@ -2295,6 +2296,7 @@ task.spawn(function()
 			STATE.presentsDone = false
 			STATE.remainingEventSeen = false
 			STATE.remainingEventFinished = false
+			STATE.remainingMissingSince = 0
 			STATE.lastTimerText = nil
 			STATE.lastTimerChangeAt = nowTick
 			setStatus("New Day -> Reset Present collection")
@@ -2302,13 +2304,51 @@ task.spawn(function()
 		STATE.wasNight = isNight
 
 		if isNight then
-			local remActive = isRemainingZombiesEventActive(nowTick)
-			if isRemainingCountZero() then
-				STATE.remainingEventFinished = true
-			elseif remActive then
+			-- Scan ALL visible TextLabels specifically for "remaining" (never shadowed by clock label)
+			local hasRemainingWord = false
+			local remZero = false
+			local playerGui = lp:FindFirstChildOfClass("PlayerGui")
+			if playerGui then
+				for _, desc in ipairs(playerGui:GetDescendants()) do
+					if desc:IsA("TextLabel") and desc.Visible then
+						local txt = tostring(desc.Text or "")
+						if #txt > 0 and #txt <= 80 then
+							local lower = txt:lower()
+							if lower:find("remaining") then
+								hasRemainingWord = true
+								local num = lower:match("remaining%D*(%d+)") or lower:match("(%d+)%D*remaining")
+								if num and tonumber(num) == 0 then
+									remZero = true
+								end
+								break
+							end
+						end
+					end
+				end
+			end
+
+			if hasRemainingWord and not remZero then
+				if not STATE.remainingEventSeen then
+					print("[Event Defense] Remaining zombies event STARTED")
+				end
 				STATE.remainingEventSeen = true
-			elseif STATE.remainingEventSeen and not remActive then
+				STATE.remainingMissingSince = 0
+				STATE.remainingEventFinished = false
+			elseif remZero then
+				if not STATE.remainingEventFinished then
+					print("[Event Defense] Remaining zombies = 0 -> Stand still & repair only")
+				end
+				STATE.remainingEventSeen = true
 				STATE.remainingEventFinished = true
+			elseif STATE.remainingEventSeen and not hasRemainingWord then
+				if STATE.remainingMissingSince == 0 then
+					STATE.remainingMissingSince = nowTick
+				elseif (nowTick - STATE.remainingMissingSince) >= 2.5 then
+					if not STATE.remainingEventFinished then
+						print("[Event Defense] Remaining zombies event ENDED -> Stand still & repair only")
+					end
+					STATE.remainingEventFinished = true
+				end
 			end
 		end
 		local hp, maxHp = getGeneratorHP()
