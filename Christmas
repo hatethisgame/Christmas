@@ -1,4 +1,4 @@
-l-- Event Defense Automation (Generator / Christmas Tree Defense)
+-- Event Defense Automation (Generator / Christmas Tree Defense)
 -- Movement, loopws, kiting & combat ported directly from endless + sack logic from fuel_hauler
 
 if not game:IsLoaded() then game.Loaded:Wait() end
