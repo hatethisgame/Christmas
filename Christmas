@@ -424,7 +424,8 @@ local CONFIG = {
 	STUCK_NOCLIP_WALKSPEED = 5,
 	STUCK_CHANGE_TARGET_SECONDS = 10.0, -- เหมือน endless: ติดเป้าหมายเดิมเกิน 10 วิ -> เดินออกฝั่งตรงข้าม
 	BLACKLIST_DURATION_SECONDS = 45,   -- เหมือน endless: blacklist เป้าหมายที่ติด 45 วิ
-	NIGHT_LEASH_RADIUS = 55,         -- แรงดึงกลับให้อยู่รอบ Generator ตอนกลางคืน
+	NIGHT_LEASH_RADIUS = 55,
+	TREE_AVOID_RADIUS = 25,          -- ดึงซอมบี้ออกห่างต้นคริสต์มาสอย่างน้อย 25 studs ช่วง remaining event         -- แรงดึงกลับให้อยู่รอบ Generator ตอนกลางคืน
 
 	-- Day Tasks
 	SCRAP_TARGET = 3,
@@ -1552,11 +1553,13 @@ local function hasGunAmmo(gun, char)
 end
 
 local GUN_RANK = {
-	["Deathbringer Cannon"] = 120, ["Railgun"] = 110, ["Minigun"] = 105, ["Ray Gun"] = 100,
-	["AA-12"] = 95, ["LMG"] = 90, ["Assault Rifle"] = 85, ["AK-47"] = 80, ["Combat SMG"] = 75,
-	["Rifle"] = 70, ["Heavy Sniper"] = 68, ["Sniper"] = 65, ["SVD"] = 63, ["Shotgun"] = 60,
-	["Double Barrel"] = 58, ["Uzi"] = 55, ["Infiltrator Uzi"] = 56, ["Desert Eagle"] = 50,
-	["Heavy Revolver"] = 48, ["Revolver"] = 45, ["Pistol"] = 30,
+	["Deathbringer Cannon"] = 120, ["Railgun"] = 110, ["Minigun"] = 105,
+	["LMG"] = 101, ["Explosive Crossbow"] = 100, ["Ray Gun"] = 99, ["Grenade Launcher"] = 98,
+	["Punishment"] = 96, ["AA-12"] = 95, ["Heavy Sniper"] = 86, ["Desert Eagle"] = 84,
+	["Assault Rifle"] = 80, ["AK-47"] = 76, ["Combat SMG"] = 74,
+	["Sniper"] = 68, ["SVD"] = 66, ["Double Barrel"] = 64,
+	["Shotgun"] = 58, ["Infiltrator Uzi"] = 56, ["Uzi"] = 54,
+	["Heavy Revolver"] = 50, ["Revolver"] = 45, ["Rifle"] = 30, ["Pistol"] = 25,
 }
 
 local MACHINE_GUN_TYPE = {
@@ -2457,17 +2460,25 @@ task.spawn(function()
 
 				if target and targetPos then
 					local dToTarget = flatDist(myPos, targetPos)
-					if dToTarget <= CONFIG.KITE_SAFE_DIST then
-						-- endless-style repulse kiting + orbit/leash around Generator
-						local rawDir = repulse.Magnitude > 0.05 and repulse or (myPos - targetPos)
-						local toGen = Vector3.new(genPos.X - myPos.X, 0, genPos.Z - myPos.Z)
-						if toGen.Magnitude > CONFIG.NIGHT_LEASH_RADIUS then
-							local pull = toGen.Unit * 1.4
-							local tangent = Vector3.new(-toGen.Unit.Z, 0, toGen.Unit.X) * STATE.detourSign * 0.6
+					local inRemainingEvent = (STATE.remainingEventSeen and not STATE.remainingEventFinished)
+					local fromGen = Vector3.new(myPos.X - genPos.X, 0, myPos.Z - genPos.Z)
+					local distToGen = fromGen.Magnitude
+					local tooCloseToTree = (inRemainingEvent and distToGen < CONFIG.TREE_AVOID_RADIUS)
+					if dToTarget <= CONFIG.KITE_SAFE_DIST or tooCloseToTree then
+						-- endless-style repulse kiting + orbit/leash around Generator (25-55 stud ring during remaining event)
+						local rawDir = repulse.Magnitude > 0.05 and repulse or Vector3.new(myPos.X - targetPos.X, 0, myPos.Z - targetPos.Z)
+						if inRemainingEvent and distToGen < CONFIG.TREE_AVOID_RADIUS then
+							local outUnit = (distToGen > 0.1) and fromGen.Unit or Vector3.new(1, 0, 0)
+							local push = outUnit * 2.4
+							local tangent = Vector3.new(-outUnit.Z, 0, outUnit.X) * STATE.detourSign * 0.8
+							rawDir = rawDir + push + tangent
+						elseif distToGen > CONFIG.NIGHT_LEASH_RADIUS then
+							local pull = (-fromGen).Unit * 1.4
+							local tangent = Vector3.new(fromGen.Unit.Z, 0, -fromGen.Unit.X) * STATE.detourSign * 0.6
 							rawDir = rawDir + pull + tangent
 						end
 						local safeDir = chooseSafeKiteDirection(myPos, rawDir, char, STATE.detourSign)
-						setStatus("Night: Kiting (" .. math.floor(dToTarget) .. " studs)")
+						setStatus(tooCloseToTree and ("Night: Dragging zombies out from tree (" .. math.floor(distToGen) .. "m)") or ("Night: Kiting (" .. math.floor(dToTarget) .. " studs)"))
 						steerToward(myPos + safeDir * 22)
 					else
 						-- Approach to shooting range (~24 studs)
