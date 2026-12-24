@@ -428,7 +428,8 @@ local CONFIG = {
 	TREE_AVOID_RADIUS = 40,          -- ดึงซอมบี้ออกห่างต้นคริสต์มาสอย่างน้อย 40 studs ช่วง remaining event
 	DISTRACT_PULL_DIST = 2,          -- เข้าใกล้ซอมบี้ 2 studs เพื่อดึง aggro ชั่วคราว (ไม่ยืนแช่)
 	DISTRACT_PULL_DURATION = 2.0,    -- ค้างระยะ 2 studs ไม่เกิน 2 วินาทีแล้วลากออก
-	DISTRACT_COOLDOWN = 4.0,         -- เว้นระยะก่อนดึงซ้ำ         -- แรงดึงกลับให้อยู่รอบ Generator ตอนกลางคืน
+	DISTRACT_COOLDOWN = 4.0,         -- เว้นระยะก่อนดึงซ้ำ
+	SUPPLY_OPEN_WAIT_SECONDS = 0.4,  -- รอของเด้งจาก Supply Crate 0.4 วินาทีก่อนเดินต่อ         -- แรงดึงกลับให้อยู่รอบ Generator ตอนกลางคืน
 
 	-- Day Tasks
 	SCRAP_TARGET = 3,
@@ -530,6 +531,7 @@ local STATE = {
 	distractPullUntil = 0,
 	distractCooldownUntil = 0,
 	summoningUntil = 0,
+	supplyWaitUntil = 0,
 	usingMed = false,
 	healToken = 0,
 	lastVote = 0,
@@ -1847,19 +1849,41 @@ local function isPresentName(name)
 	return false
 end
 
+local ARMOR_RANK = {
+	["Light Armor"] = 1,
+	["Medium Armor"] = 2,
+	["Heavy Armor"] = 3,
+}
+
 local function isAmmoOrWeaponItem(item)
+	if not item then return false end
 	local lower = (item.Name or ""):lower()
 	local iType = item:GetAttribute("ItemType")
 	local tType = item:GetAttribute("ToolType")
 
-	if iType == "Ammo" or iType == "Armor" or iType == "Backpack" or iType == "Medical" then
+	-- Emerald (always collect)
+	if iType == "Emerald" or lower:find("emerald") then
 		return true
 	end
+
+	-- Armor: only collect higher rank than currently equipped (from endless)
+	if iType == "Armor" or lower:find("armor") or lower:find("vest") or lower:find("helmet") then
+		local char = getChar()
+		local curArmor = char and (char:GetAttribute("Armor") or "") or ""
+		local myArmorRank = ARMOR_RANK[curArmor] or 0
+		local itemRank = ARMOR_RANK[item.Name] or 1
+		return itemRank > myArmorRank
+	end
+
+	-- Gun / Melee: skip duplicates already in Backpack or Character
 	if tType == "Gun" or tType == "Melee" then
+		return findTool(item.Name) == nil
+	end
+
+	if iType == "Ammo" or iType == "Backpack" or iType == "Medical" then
 		return true
 	end
 	if lower:find("ammo") or lower:find("shell") or lower:find("bullet")
-		or lower:find("armor") or lower:find("vest") or lower:find("helmet")
 		or lower:find("backpack") or lower:find("sack")
 		or lower:find("medkit") or lower:find("bandage") then
 		return true
@@ -2293,6 +2317,7 @@ task.spawn(function()
 			STATE.distractPullUntil = 0
 			STATE.distractCooldownUntil = 0
 			STATE.summoningUntil = 0
+			STATE.supplyWaitUntil = 0
 			STATE.noclipUntil = 0
 			STATE.retreatPos = nil
 			STATE.oppositeWayDir = nil
@@ -2588,6 +2613,9 @@ task.spawn(function()
 				else
 					setStatus("Day <60s: Waiting at Generator")
 				end
+			elseif nowTick < (STATE.supplyWaitUntil or 0) then
+				if hum then hum:MoveTo(myPos) end
+				setStatus("Waiting 0.4s for Supply Crate loot...")
 			elseif not STATE.busyAction then
 				local kind, obj, pr, pos, dist = getDayGoal()
 				if not kind then
@@ -2621,6 +2649,9 @@ task.spawn(function()
 						if isCrateOpenedOrUnavailable(obj) or not pr.Enabled then
 							STATE.crateBlacklist[obj] = tick() + CONFIG.CRATE_BLACKLIST_SECONDS
 							STATE.lockedGoal = nil
+							if kind == "supply" then
+								STATE.supplyWaitUntil = tick() + CONFIG.SUPPLY_OPEN_WAIT_SECONDS
+							end
 						end
 					end
 				elseif kind == "loot" then
