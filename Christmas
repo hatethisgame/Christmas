@@ -414,7 +414,7 @@ local CONFIG = {
 	CRATE_AURA_RADIUS = 14,          -- รัศมีเปิด Crate/Supply อัตโนมัติ (จาก endless)
 	KILL_AURA_RADIUS = 12,           -- รัศมีฟัน HitTargets หลายตัว (จาก endless)
 	BLOATER_AVOID_RADIUS = 20,       -- รัศมีหลบระเบิด Bloater (จาก endless)
-	BLOATER_AVOID_SECONDS = 3.0,
+	BLOATER_AVOID_SECONDS = 2.5,
 	BORDER_AVOID_RADIUS = 16,        -- รัศมีหลบขอบแมพ (จาก endless)
 	STUCK_BACK_STUDS = 5,            -- ถอยหลัง 5 studs เมื่อติดก่อนเปลี่ยนทาง
 	STUCK_TRIGGER_SECONDS = 1.5,     -- ติดเกิน 1.5 วิ -> ถอย + สลับฝั่ง + pathfind
@@ -424,8 +424,8 @@ local CONFIG = {
 	STUCK_NOCLIP_WALKSPEED = 5,
 	STUCK_CHANGE_TARGET_SECONDS = 10.0, -- เหมือน endless: ติดเป้าหมายเดิมเกิน 10 วิ -> เดินออกฝั่งตรงข้าม
 	BLACKLIST_DURATION_SECONDS = 45,   -- เหมือน endless: blacklist เป้าหมายที่ติด 45 วิ
-	NIGHT_LEASH_RADIUS = 55,
-	TREE_AVOID_RADIUS = 25,          -- ดึงซอมบี้ออกห่างต้นคริสต์มาสอย่างน้อย 25 studs ช่วง remaining event
+	NIGHT_LEASH_RADIUS = 65,
+	TREE_AVOID_RADIUS = 40,          -- ดึงซอมบี้ออกห่างต้นคริสต์มาสอย่างน้อย 40 studs ช่วง remaining event
 	DISTRACT_PULL_DIST = 2,          -- เข้าใกล้ซอมบี้ 2 studs เพื่อดึง aggro ชั่วคราว (ไม่ยืนแช่)
 	DISTRACT_PULL_DURATION = 2.0,    -- ค้างระยะ 2 studs ไม่เกิน 2 วินาทีแล้วลากออก
 	DISTRACT_COOLDOWN = 4.0,         -- เว้นระยะก่อนดึงซ้ำ         -- แรงดึงกลับให้อยู่รอบ Generator ตอนกลางคืน
@@ -529,6 +529,7 @@ local STATE = {
 	distractPhase = "idle",
 	distractPullUntil = 0,
 	distractCooldownUntil = 0,
+	summoningUntil = 0,
 	usingMed = false,
 	healToken = 0,
 	lastVote = 0,
@@ -1715,6 +1716,8 @@ local function reloadGun(gun)
 end
 
 local function engageTarget(target, maxRange, nearestDist, isNight, nearbyTargets, zombiesIn50)
+	if tick() < (STATE.summoningUntil or 0) then return false end
+	if maxRange and nearestDist and nearestDist > maxRange then return false end
 	local char = getChar()
 	local hrp = getHRP()
 	if not char or not hrp or not target then return false end
@@ -2232,17 +2235,22 @@ task.spawn(function()
 			local summonRemote = summonTool and summonTool:FindFirstChild("Summon")
 			if summonTool and summonRemote and summonRemote:IsA("RemoteFunction") then
 				STATE.lastMuscleSummon = now
+				STATE.summoningUntil = tick() + 0.45
 				task.spawn(function()
-					local prevTool = char:FindFirstChildOfClass("Tool")
-					if equipTool(summonTool) then
-						task.wait(0.12)
-						if summonTool.Parent == getChar() then
-							pcall(function() summonRemote:InvokeServer(CONFIG.ALLY_SUMMON_NAME) end)
+					local okCall, err = pcall(function()
+						local prevTool = char:FindFirstChildOfClass("Tool")
+						if equipTool(summonTool) then
+							task.wait(0.12)
+							if summonTool.Parent == getChar() then
+								pcall(function() summonRemote:InvokeServer(CONFIG.ALLY_SUMMON_NAME) end)
+							end
+							if prevTool and prevTool ~= summonTool and prevTool.Parent == lp.Backpack and not STATE.busyAction then
+								equipTool(prevTool)
+							end
 						end
-						if prevTool and prevTool ~= summonTool and prevTool.Parent == lp.Backpack and not STATE.busyAction then
-							equipTool(prevTool)
-						end
-					end
+					end)
+					if not okCall then warn("[Event Defense] Muscle summon error:", err) end
+					STATE.summoningUntil = 0
 				end)
 			end
 		end
@@ -2284,6 +2292,7 @@ task.spawn(function()
 			STATE.distractPhase = "idle"
 			STATE.distractPullUntil = 0
 			STATE.distractCooldownUntil = 0
+			STATE.summoningUntil = 0
 			STATE.noclipUntil = 0
 			STATE.retreatPos = nil
 			STATE.oppositeWayDir = nil
@@ -2411,6 +2420,15 @@ task.spawn(function()
 
 		local spacing = isNight and CONFIG.KITE_SAFE_DIST or CONFIG.SPACING_RADIUS
 		local nearestZ, nearestDist, nearestZPos, repulse, countInShoot, nearbyTargets = scanZombies(myPos, spacing)
+		for _, z in ipairs(STATE.bloaterBlastZones) do
+			if z.expiresAt > nowTick then
+				local flatBlast = Vector3.new(myPos.X - z.pos.X, 0, myPos.Z - z.pos.Z)
+				local dBlast = flatBlast.Magnitude
+				if dBlast < CONFIG.BLOATER_AVOID_RADIUS + 4 and dBlast > 0.05 then
+					repulse = repulse + flatBlast.Unit * (165 / math.max(1, dBlast))
+				end
+			end
+		end
 
 		local standStillRepairOnly = (isNight and STATE.remainingEventFinished)
 		if (nowTick - (STATE.lastDebugLogAt or 0)) >= 15.0 then
@@ -2434,9 +2452,10 @@ task.spawn(function()
 		local hum = getHum()
 		if not standStillRepairOnly then updateAutoHeal(char, hum, myPos, nearestDist) end
 
-		-- Active escape from dying Bloater blast zone
+		-- Active escape from dying Bloater blast zone (highest movement priority)
 		local nearBlast, blastPos = isNearBloaterBlast(myPos, nowTick, 2)
-		if not standStillRepairOnly and nearBlast and blastPos then
+		local escapingBlast = (not standStillRepairOnly and nearBlast and blastPos ~= nil)
+		if escapingBlast then
 			local awayDir = Vector3.new(myPos.X - blastPos.X, 0, myPos.Z - blastPos.Z)
 			local safeDir = chooseSafeKiteDirection(myPos, awayDir, char, STATE.detourSign)
 			setStatus("Escaping Bloater blast!")
@@ -2463,6 +2482,8 @@ task.spawn(function()
 				if hum then hum:MoveTo(myPos) end
 				setStatus("Night: Remaining = 0 / finished -> Standing still at Generator until day")
 			end
+		elseif escapingBlast then
+			-- Already steering away from Bloater blast this tick
 		elseif isNight and genPos then
 			local closeToGen, _, closeGenPos = getNearestZombieFromPoint(genPos, CONFIG.REPAIR_CLEAR_RANGE)
 			if needsRepair and not closeToGen then
@@ -2544,7 +2565,7 @@ task.spawn(function()
 							steerToward(myPos + flatToZ.Unit * math.min(flatToZ.Magnitude, 24))
 						end
 					end
-					if not engagedThisTick and not STATE.usingMed and not STATE.busyAction then
+					if not engagedThisTick and not STATE.usingMed and not STATE.busyAction and dToTarget <= CONFIG.SHOOT_RANGE then
 						engageTarget(target, CONFIG.SHOOT_RANGE, dToTarget, true, nearbyTargets, countInShoot)
 					end
 				else
